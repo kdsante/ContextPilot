@@ -1,7 +1,7 @@
 import os,sys,json,time,fcntl,re,stat
 from pathlib import Path
 from projects import catalog,chronological,desktop_index
-from progress import Progress
+from progress import Progress,LANGUAGES
 from titles import Titles,identity
 from monitor import sample,pattern
 
@@ -77,12 +77,27 @@ def main():
             store=Progress(Path(sys.argv[2]),data.parent)
             prefs=store.prefs
         op=x['op']
+        if op=='language':
+            language=x.get('language')
+            if language not in LANGUAGES:raise ValueError()
+            # A display-only change must not reset the event cursor or consume alerts.
+            if language!=prefs.get('language'):
+                store.prefs=dict(prefs,language=language)
+                store.write()
+                prefs=store.prefs
+            return dict(ok=True,language=language)
+        language=prefs.get('language','en')
         if op in ('tree','tick','subscribe','switch','rule'):
             subs=prefs.get('subscriptions',[])
             tree=op!='tick' or x.get('picker')
             manual={identity(t) for t in prefs['targets']}
             unavailable=[]
-            projects,rows=catalog(watch.home,recent(watch.home),unavailable if tree else None) if tree or subs else catalog(watch.home,prefs["targets"]) if manual else ([],[])
+            if tree or subs:
+                projects,rows=catalog(watch.home,recent(watch.home),unavailable if tree else None,language)
+            elif manual:
+                projects,rows=catalog(watch.home,prefs["targets"],language=language)
+            else:
+                projects,rows=[],[]
             known={p['id'] for p in projects}
             excluded=set(prefs.get('excluded',[]))
             if op=='switch':
@@ -121,7 +136,7 @@ def main():
                 store.write()
                 return dict(ok=True)
             for k in subs:
-                if k not in known:projects.append(dict(id=k,name='项目暂不可用'))
+                if k not in known:projects.append(dict(id=k,name='项目暂不可用' if language=='zh-Hans' else 'Project unavailable'))
             auto={identity(r):r for r in rows if identity(r) not in excluded and set(r.get('projects',[])).intersection(subs)}
             watched=prefs['targets']+[r for k,r in auto.items() if k not in manual]
             monitored=manual.union(auto)
@@ -151,7 +166,7 @@ def main():
                     if scope=='thread:local:'+k or (scope==membership(k)['scope'] and 'thread:local:'+k not in updated):
                         watch.tick(dict(path=t['path']),100,False)
                 return dict(ok=True)
-            decorated=titles.decorate(watched+([r for r in rows if identity(r) not in monitored] if tree else []))
+            decorated=titles.decorate(watched+([r for r in rows if identity(r) not in monitored] if tree else []),language)
             names={r['id']:r for r in decorated}
             candidates=[]
             if not tree:
@@ -164,7 +179,7 @@ def main():
                 missing={k for k in monitored if not names[k].get('stamp')}
                 if missing and x.get('full'):
                     fallback=[r for r in recent(watch.home) if identity(r) in missing]
-                    for r in catalog(watch.home,fallback)[1]:
+                    for r in catalog(watch.home,fallback,language=language)[1]:
                         names[identity(r)]['stamp']=r.get('stamp',0)
             if tree:
                 for row in rows:
@@ -195,12 +210,12 @@ def main():
                 initial=False
                 lastWatched=items
             if x.get('full'):items.sort(key=chronological)
-            return dict(items=items,projects=projects,subscriptions=subs,manual=list(manual),
+            return dict(language=language,items=items,projects=projects,subscriptions=subs,manual=list(manual),
                         candidates=candidates,
                         limit=prefs['limit'],enabled=prefs['enabled'])
         if op=='recent':
             choices=recent(watch.home,{identity(t) for t in prefs['targets']})
-            return dict(items=titles.decorate(choices))
+            return dict(items=titles.decorate(choices,language),language=language)
         if op=='enabled' and type(x['enabled']) is bool:
             prefs['enabled']=x['enabled']
         elif op=='limit' and type(x['limit']) in (int,float) and .01<=x['limit']<=100:
@@ -219,7 +234,7 @@ def main():
                 store.prefs=dict(prefs,targets=prefs['targets']+[latest[k] for k in new])
                 store.write()
                 prefs=store.prefs
-            return dict(items=titles.decorate(prefs['targets']),added=len(new),limit=prefs['limit'],enabled=prefs['enabled'])
+            return dict(items=titles.decorate(prefs['targets'],language),language=language,added=len(new),limit=prefs['limit'],enabled=prefs['enabled'])
         elif op=='remove':
             t=next(t for t in prefs['targets'] if identity(t)==x['id'])
             prefs['targets'].remove(t)

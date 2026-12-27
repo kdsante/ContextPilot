@@ -9,3 +9,13 @@ __pycache__/
 *.json
 *.jsonl
 .env*
+*.dmg
+*.pkg
+*.zip
+*.p12
+*.p8
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile

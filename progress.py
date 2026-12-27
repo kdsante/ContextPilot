@@ -1,5 +1,6 @@
 import json,os,stat,tempfile,re
 from pathlib import Path
+LANGUAGES = ("en", "zh-Hans")
 from monitor import pattern
 
 def read(file,default):
@@ -33,6 +34,7 @@ class Progress:
             if "subscriptions" in data:self.prefs["subscriptions"]=data["subscriptions"]
             if "excluded" in data:self.prefs["excluded"]=data["excluded"]
             if "rules" in data:self.prefs["rules"]=data["rules"]
+            if data.get("language") in LANGUAGES:self.prefs["language"]=data["language"]
             self.notes=data['notes']
     def write(self):
         fd,path=tempfile.mkstemp(dir=self.file.parent)

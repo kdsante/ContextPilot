@@ -4,6 +4,21 @@ let root = Bundle.main.resourceURL!
 let runtime = FileManager.default.temporaryDirectory.appendingPathComponent("local.contextpilot.panel-v3")
 let support = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("ContextPilot")
 try! FileManager.default.createDirectory(at:runtime,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+enum InterfaceLanguage:String {
+    case english="en", chinese="zh-Hans"
+    func callAsFunction(_ en:String,_ zh:String)->String {self == .chinese ? zh:en}
+
+    // Rule sources come from the helper. Translate only their visible names.
+    func scopeName(_ source:String)->String {
+        switch source {
+        case "全局":return self("Global",source)
+        case "项目":return self("Project",source)
+        case "工作区":return self("Workspace",source)
+        case "单条":return self("Chat",source)
+        default:return source
+        }
+    }
+}
 struct Entry:Equatable {
     var id:String, title:String, note:String
     var hot=false
@@ -22,6 +37,11 @@ class Rail:NSScroller {
 }
 class List:NSScrollView,NSTableViewDataSource,NSTableViewDelegate {
     let table=NSTableView()
+    var ui=InterfaceLanguage.english
+    private var renderedLanguage=InterfaceLanguage.english
+    func selectionLabel(_ r:Entry)->String {
+        (r.group ? ui("Entire project, including future chats, ","整个项目，含以后新增，"):"")+r.title
+    }
     var step:Int {summary ? 32:44}
     var summary=false
     var editors=[String:InlineEditor]()
@@ -34,7 +54,9 @@ class List:NSScrollView,NSTableViewDataSource,NSTableViewDelegate {
         let sizes=panels.mapValues{$0.frame.height}
         let delta=sizes.values.reduce(0,+)
         let needed=CGFloat(next.count*32)+delta>height-2
-        let changed=rows != next || heights != sizes || hasVerticalScroller != needed
+        let relabel=renderedLanguage != ui
+        let changed=relabel || rows != next || heights != sizes || hasVerticalScroller != needed
+        renderedLanguage=ui
         if hasVerticalScroller != needed {hasVerticalScroller=needed;tile()}
         let focused=changed ? window?.firstResponder as? NSView:nil
         var focusRow:(String,Int)?
@@ -65,6 +87,11 @@ class List:NSScrollView,NSTableViewDataSource,NSTableViewDelegate {
                 window?.makeFirstResponder(focused)
             }
         }
+        // AppKit can defer rebuilding a visible row after a language change.
+        if relabel,let input=input,input.window==nil,let editor=input.superview as? InlineEditor,
+           let row=rows.firstIndex(where:{panels[$0.id]===editor}),table.visibleRect.intersects(table.rect(ofRow:row)) {
+            _=table.rowView(atRow:row,makeIfNecessary:true)
+        }
         if let input=input,input.window != nil,!input.isHiddenOrHasHiddenAncestor,input.currentEditor()==nil {
             window?.makeFirstResponder(input)
             if let selection=selection {(input.currentEditor() as? NSTextView)?.setSelectedRange(selection)}
@@ -91,9 +118,11 @@ class List:NSScrollView,NSTableViewDataSource,NSTableViewDelegate {
     required init?(coder:NSCoder){fatalError()}
     func update(_ next:[Entry]){
         table.tableColumns.first?.width=contentSize.width
-        guard next != rows else{return}
+        let relabel=renderedLanguage != ui
+        renderedLanguage=ui
+        guard relabel || next != rows else{return}
         // Keep the actual focused controls alive when only the selection changed.
-        if !summary && next.count==rows.count && zip(next,rows).allSatisfy({a,b in
+        if !relabel && !summary && next.count==rows.count && zip(next,rows).allSatisfy({a,b in
             a.id==b.id && a.open==b.open && a.level==b.level &&
             a.locked==b.locked && (a.mark<0)==(b.mark<0) && a.note.isEmpty==b.note.isEmpty
         }) {
@@ -112,7 +141,7 @@ class List:NSScrollView,NSTableViewDataSource,NSTableViewDelegate {
                 if r.mark>=0,let box=cell.subviews[1] as? Button {
                     box.image=NSImage(systemSymbolName:["square","checkmark.square.fill","minus.square"][r.mark],accessibilityDescription:nil)
                     box.setAccessibilityValue(r.mark)
-                    box.setAccessibilityLabel((r.group ? "整个项目，含以后新增，":"")+r.title)
+                    box.setAccessibilityLabel(selectionLabel(r))
                     if !r.group {box.toolTip=r.title}
                     cell.wantsLayer=true
                     cell.layer?.backgroundColor=NSColor(calibratedWhite:0.5,alpha:r.mark==1 ? 0.12:0).cgColor
@@ -201,13 +230,16 @@ class List:NSScrollView,NSTableViewDataSource,NSTableViewDelegate {
                 let base=NSColor.controlBackgroundColor.usingColorSpace(.sRGB)
                 tag.layer?.backgroundColor=(base?.blended(withFraction:0.19,of:tint) ?? tint.withAlphaComponent(0.19)).cgColor
                 b.addSubview(tag)
-                b.setAccessibilityLabel((r.hot ? "达到提醒比例，":"")+r.title+" "+r.note+" "+r.badge+"，设置此对话提醒")
+                let warning=r.hot ? ui("Threshold reached, ","达到提醒比例，"):""
+                b.setAccessibilityLabel(warning+r.title+" "+r.note+" "+r.badge+ui(", edit chat alert","，设置此对话提醒"))
             }
         }
         if r.mark == -2 {
             l.frame.size.width=w-x-98
-            b.toolTip=r.title+"\n没有可读取的本地用量记录，无法监测。"
-            let unavailable=NSTextField(labelWithString:"无本地用量")
+            b.toolTip=r.title+"\n"+ui("No readable local usage records. Monitoring is unavailable.","没有可读取的本地用量记录，无法监测。")
+            b.setAccessibilityLabel(r.title+", "+ui("No local usage","无本地用量"))
+            b.setAccessibilityHelp(b.toolTip)
+            let unavailable=NSTextField(labelWithString:ui("No local data","无本地用量"))
             unavailable.frame=NSRect(x:w-88,y:13,width:84,height:18)
             unavailable.font = .systemFont(ofSize:12)
             unavailable.textColor = .secondaryLabelColor
@@ -219,11 +251,12 @@ class List:NSScrollView,NSTableViewDataSource,NSTableViewDelegate {
             box.image=NSImage(systemSymbolName:["square","checkmark.square.fill","minus.square"][r.mark],accessibilityDescription:nil)
             box.contentTintColor = .labelColor
             box.target=box;box.action=#selector(Button.fire)
-            if summary {box.frame=NSRect(x:w-33,y:4,width:24,height:24);box.enter=b.run;box.toolTip="停止监测此对话"}
+            if summary {box.frame=NSRect(x:w-33,y:4,width:24,height:24);box.enter=b.run;box.toolTip=ui("Stop monitoring this chat","停止监测此对话")}
             box.run={[weak self] in self?.action(r.id,true)}
             box.setAccessibilityRole(.checkBox);box.setAccessibilityValue(r.mark)
-            box.setAccessibilityLabel((r.group ? "整个项目，含以后新增，":"")+r.title)
-            if !summary {box.toolTip=r.group ? "勾选整个项目，含以后新增":r.title}else{box.setAccessibilityLabel("停止监测 "+r.title)}
+            box.setAccessibilityLabel(selectionLabel(r))
+            if !summary {box.toolTip=r.group ? ui("Monitor the entire project, including future chats","勾选整个项目，含以后新增"):r.title}
+            else {box.setAccessibilityLabel(ui("Stop monitoring ","停止监测 ")+r.title)}
             box.isEnabled = !r.locked
             cell.addSubview(box)
         }
@@ -287,11 +320,14 @@ class Bridge {
                 if self.child?.isRunning != true {
                     let p=Process()
                     self.input=Pipe();self.output=Pipe()
-                    p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
-                    p.arguments=["-B",root.appendingPathComponent("assistant.py").path,runtime.appendingPathComponent("run").path,support.path]
-                    let home=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
+                    // Match the sandbox root to the home the Python helper actually uses.
+                    let userHome=FileManager.default.homeDirectoryForCurrentUser
+                    let home=userHome.appendingPathComponent(".codex").path
+                    p.environment=["HOME":userHome.path,"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","TMPDIR":runtime.path]
                     p.executableURL=URL(fileURLWithPath:"/usr/bin/sandbox-exec")
-                    p.arguments=["-D","CP_ROOT="+home,"-p","(version 1)(allow default)(deny file-write* (subpath (param \"CP_ROOT\")))(deny network*)","/usr/bin/python3"]+(p.arguments ?? [])
+                    p.arguments=["-D","CP_ROOT="+home,"-p","(version 1)(allow default)(deny file-write* (subpath (param \"CP_ROOT\")))(deny network*)",
+                                 "/usr/bin/python3","-B","-E","-s",root.appendingPathComponent("assistant.py").path,
+                                 runtime.appendingPathComponent("run").path,support.path]
                     p.currentDirectoryURL=runtime
                     p.standardInput=self.input;p.standardOutput=self.output
                     p.standardError=FileHandle.nullDevice
@@ -345,7 +381,7 @@ final class AlertPanel:NSPanel {
         }
         for (i,b) in [dismiss,show].enumerated(){
             b.frame=NSRect(x:CGFloat(16+i*149),y:101,width:141,height:31)
-            b.title=i==0 ? "关闭":"查看";b.font = .systemFont(ofSize:14,weight:.semibold)
+            b.font = .systemFont(ofSize:14,weight:.semibold)
             b.isBordered=false;b.wantsLayer=true;b.layer?.cornerRadius=8
             b.target=b;b.action=#selector(Button.fire);card.addSubview(b)
         }
@@ -375,6 +411,7 @@ final class AlertPanel:NSPanel {
 }
 
 class App:NSObject,NSApplicationDelegate {
+    var ui=InterfaceLanguage.english
     let banner=AlertPanel()
     var queue=[String](),incoming=[String:Double](),lastUsage=[String:Double]()
     var located=""
@@ -405,11 +442,15 @@ class App:NSObject,NSApplicationDelegate {
     func presentNotice(){
         guard let id=queue.first,let t=targets.first(where:{$0["id"] as? String==id}),
               let percent=lastUsage[id] else {if banner.isVisible{banner.orderOut(nil)};return}
-        let name=(t["name"] as? String ?? "已监测对话").components(separatedBy:.newlines).joined(separator:" ")
+        let name=(t["name"] as? String ?? ui("Monitored chat","已监测对话")).components(separatedBy:.newlines).joined(separator:" ")
         let short=String(name.prefix(22))+(name.count>22 ? "…":"")
-        banner.heading.stringValue=(t["used"] as? Double==nil ? "上次上下文用量 ":"上下文用量已达 ")+fmt(percent)+"%"
+        let heading=t["used"] as? Double==nil ? ui("Last context usage ","上次上下文用量 "):ui("Context at ","上下文用量已达 ")
+        banner.heading.stringValue=heading+fmt(percent)+"%"
         banner.conversation.stringValue=short
-        banner.details.stringValue="提醒阈值 "+fmt(t["threshold"] as? Double ?? limit)+"%"+(queue.count>1 ? "    ·    另有 \(queue.count-1) 条提醒":"")
+        let more=queue.count>1 ? ui("    ·    \(queue.count-1) more","    ·    另有 \(queue.count-1) 条提醒"):""
+        banner.details.stringValue=ui("Threshold ","提醒阈值 ")+fmt(t["threshold"] as? Double ?? limit)+"%"+more
+        banner.dismiss.title=ui("Dismiss","关闭")
+        banner.show.title=ui("View","查看")
         banner.show.run={[weak self] in self?.acknowledge(id,view:true)}
         banner.dismiss.run={[weak self] in self?.acknowledge(id,view:false)}
         banner.refreshColors();banner.place(near:win)
@@ -474,7 +515,7 @@ class App:NSObject,NSApplicationDelegate {
     @objc func toggle(){
         if NSApp.currentEvent?.type == .rightMouseUp {
             let m=NSMenu()
-            m.addItem(withTitle:"退出 ContextPilot",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+            m.addItem(withTitle:ui("Quit ContextPilot","退出 ContextPilot"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
             bar.menu=m;bar.button?.performClick(nil);bar.menu=nil
         } else if win.isVisible {hide()} else {showResults()}
     }
@@ -561,7 +602,8 @@ class App:NSObject,NSApplicationDelegate {
     func field(_ key:String,_ hint:String,_ initial:String="",_ width:CGFloat=344){
         let f=node(key,{NSTextField(string:initial)},NSRect(x:18,y:y,width:width,height:30))
         f.placeholderString=hint;f.font = .systemFont(ofSize:14);f.bezelStyle = .roundedBezel
-        f.isEditable=pending.isEmpty
+        f.isEditable=pending.isEmpty || pending=="language"
+        f.setAccessibilityLabel(ui("Alert threshold in percent","提醒阈值百分比"))
         y+=37
     }
     func value(_ key:String)->String {(nodes[controlKey(key)] as? NSTextField)?.stringValue ?? ""}
@@ -572,8 +614,17 @@ class App:NSObject,NSApplicationDelegate {
         }
     }
     func amount(_ r:Row)->String{
-        guard let w=r["window"] as? Double,w>0,let n=r["used"] as? Double else{return "用量未知"}
-        return "已用 "+fmt(n*100/w)+"%"
+        guard let w=r["window"] as? Double,w>0,let n=r["used"] as? Double else{return ui("Unknown","用量未知")}
+        let value=fmt(n*100/w)+"%"
+        return ui(value+" used","已用 "+value)
+    }
+    func switchLanguage(){
+        let next:InterfaceLanguage=ui == .english ? .chinese:.english
+        request(["op":"language","language":next.rawValue],"language"){[self] _ in
+            ui=next
+            presentNotice()
+            tick()
+        }
     }
     func render(){
         let old=scroll.contentView.bounds.origin
@@ -584,9 +635,14 @@ class App:NSObject,NSApplicationDelegate {
         used=[];y=5
         if singleID.isEmpty {for id in Array(panels.keys) {discard(id)}}
 
-        label("brand","ContextPilot",18,true,.labelColor,NSRect(x:19,y:15,width:175,height:26),view)
-        btn("hide","收起",false,NSRect(x:251,y:11,width:56,height:29),true,hide)
-        btn("quit","退出",false,NSRect(x:307,y:11,width:57,height:29),true){NSApp.terminate(nil)}
+        label("brand","ContextPilot",18,true,.labelColor,NSRect(x:19,y:15,width:135,height:26),view)
+        btn("language",ui("中文","English"),false,NSRect(x:155,y:11,width:96,height:29),true,switchLanguage)
+        let language=nodes["language"] as! Button
+        language.isEnabled=ready && pending.isEmpty
+        language.toolTip=ui("Switch to Simplified Chinese","切换为英文")
+        language.setAccessibilityLabel(ui("中文, switch to Simplified Chinese","English，切换为英文"))
+        btn("hide",ui("Hide","收起"),false,NSRect(x:251,y:11,width:56,height:29),true,hide)
+        btn("quit",ui("Quit","退出"),false,NSRect(x:307,y:11,width:57,height:29),true){NSApp.terminate(nil)}
         let header:CGFloat=48
         picker()
         watched()
@@ -604,14 +660,16 @@ class App:NSObject,NSApplicationDelegate {
         if banner.isVisible {banner.place(near:win)}
     }
     func settings(_ limit:Double){
-        let seg=node("threshold",{Choice(labels:["85%","90%","自定义"],trackingMode:.selectOne,target:self,action:#selector(setLimit(_:)))},NSRect(x:17,y:y,width:346,height:29))
+        let customLabel=ui("Custom","自定义")
+        let seg=node("threshold",{Choice(labels:["85%","90%",customLabel],trackingMode:.selectOne,target:self,action:#selector(setLimit(_:)))},NSRect(x:17,y:y,width:346,height:29))
+        seg.setLabel(customLabel,forSegment:2)
         seg.segmentDistribution = .fillEqually
         seg.selectedSegment=custom || (limit != 85 && limit != 90) ? 2 : limit==85 ? 0:1
         seg.isEnabled=pending.isEmpty && ready;y+=36
         if seg.selectedSegment==2 {
-            field("custom","0.01 到 100",fmt(limit),215)
-            btn("saveLimit","应用 %",false,NSRect(x:240,y:y-37,width:120,height:30)){[self] in
-                guard let n=Double(value("custom")),n>=0.01,n<=100 else{error="请输入 0.01 到 100";render();return}
+            field("custom",ui("0.01 to 100","0.01 到 100"),fmt(limit),215)
+            btn("saveLimit",ui("Apply %","应用 %"),false,NSRect(x:240,y:y-37,width:120,height:30)){[self] in
+                guard let n=Double(value("custom")),n>=0.01,n<=100 else{error=ui("Enter 0.01 to 100","请输入 0.01 到 100");render();return}
                 apply(n)
             }
         }
@@ -631,7 +689,7 @@ class App:NSObject,NSApplicationDelegate {
         let temporary=win.firstResponder
         api.ask(x){[self] r in
             pending=""
-            if r["failed"] != nil {error="未保存，请重试";tick()}
+            if r["failed"] != nil {error=ui("Not saved. Try again.","未保存，请重试");tick()}
             else {done(r)}
             let restore=win.firstResponder===temporary
             render()
@@ -648,8 +706,10 @@ class App:NSObject,NSApplicationDelegate {
             if let items=r["items"] as? [Row] {receive(items)}
             guard revision==start else {tick();return}
             guard pending.isEmpty else{return}
-            guard let items=r["items"] as? [Row] else{error="暂时无法刷新，正在重试";render();return}
-            if error.hasPrefix("暂时无法刷新"){error=""}
+            let refreshError=ui("Refresh failed. Retrying…","暂时无法刷新，正在重试")
+            guard let items=r["items"] as? [Row] else{error=refreshError;render();return}
+            if error==refreshError {error=""}
+            ui=InterfaceLanguage(rawValue:r["language"] as? String ?? "") ?? .english
             let initial = !ready
             var seen=Set<String>()
             targets=items.filter{r in
@@ -677,7 +737,7 @@ class App:NSObject,NSApplicationDelegate {
         let prior=nodes[key] as? List
         let offset=prior?.contentView.bounds.minY ?? 0
         let v=node(key,{List(frame:NSRect(x:0,y:0,width:344,height:height))},NSRect(x:18,y:y,width:344,height:height))
-        v.summary=key=="watch";v.action=action
+        v.ui=ui;v.summary=key=="watch";v.action=action
         if v.summary {
             v.table.rowHeight=32
             v.editScope={[weak self] key in
@@ -706,7 +766,7 @@ class App:NSObject,NSApplicationDelegate {
         api.ask(["op":"switch","kind":kind,"id":id,"off":off]){[self] result in
             writes-=1
             if result["ok"] as? Bool != true {
-                error="更改未保存，请重试"
+                error=ui("Not saved. Try again.","更改未保存，请重试")
                 let current=revision
                 DispatchQueue.main.asyncAfter(deadline:.now()+4){[weak self] in
                     guard let self=self,self.revision==current else{return}
@@ -757,13 +817,13 @@ class App:NSObject,NSApplicationDelegate {
         }
     }
     func reminderControls(){
-        let head=(editor=="global" ? "⌄  ":"›  ")+"全局提醒  "+fmt(limit)+"%"+(enabled ? "":" · 总关")
+        let head=(editor=="global" ? "⌄  ":"›  ")+ui("Global alert  ","全局提醒  ")+fmt(limit)+"%"+(enabled ? "":ui(" · Off"," · 总关"))
         btn("global",head,false,NSRect(x:18,y:y,width:290,height:29)){[self] in selectEditor("global")}
         let button=nodes["global"] as! Button
         button.layer?.backgroundColor=NSColor.systemBlue.withAlphaComponent(0.13).cgColor
         let control=node("enabled",{Switch()},NSRect(x:318,y:y+1,width:44,height:27))
         control.state=enabled ? .on:.off
-        control.setAccessibilityLabel("全局提醒总开关")
+        control.setAccessibilityLabel(ui("Enable all alerts","全局提醒总开关"))
         control.run={[self] v in request(["op":"enabled","enabled":v],"保存提醒"){[self] _ in enabled=v;tick()}}
         control.target=control;control.action=#selector(Switch.fire)
         control.isEnabled=ready && pending.isEmpty
@@ -782,19 +842,22 @@ class App:NSObject,NSApplicationDelegate {
         editEnabled=own?["enabled"] as? Bool ?? parent?["enabled"] as? Bool ?? true
         let kind=r["kind"] as? String ?? ""
         if !single {
-        let heading=kind+" · "+(r["groupLabel"] as! String)
+        let heading=ui.scopeName(kind)+" · "+(r["groupLabel"] as! String)
         btn("editTitle","⌄  "+heading.components(separatedBy:.newlines).joined(separator:" "),false,NSRect(x:18,y:y,width:344,height:26)){[self] in selectEditor("")}
         let title=nodes["editTitle"] as! Button
         title.alignment = .left;title.toolTip=heading;title.cell?.lineBreakMode = .byTruncatingTail
         title.layer?.backgroundColor=NSColor.clear.cgColor
         y+=30
         }
-        let follow="跟随"+(single && !kind.isEmpty ? kind:"全局")
-        let seg=node("mode",{Choice(labels:[follow,"单独设置"],trackingMode:.selectOne,target:self,action:#selector(modeChanged(_:)))},NSRect(x:17,y:y,width:346,height:28))
-        seg.segmentDistribution = .fillEqually;seg.setLabel(follow,forSegment:0)
+        let parentName=ui.scopeName(single && !kind.isEmpty ? kind:"全局")
+        let follow=ui("Follow "+parentName.lowercased(),"跟随"+parentName)
+        let separate=ui("Set separately","单独设置")
+        let seg=node("mode",{Choice(labels:[follow,separate],trackingMode:.selectOne,target:self,action:#selector(modeChanged(_:)))},NSRect(x:17,y:y,width:346,height:28))
+        seg.segmentDistribution = .fillEqually;seg.setLabel(follow,forSegment:0);seg.setLabel(separate,forSegment:1)
         seg.selectedSegment=own==nil ? 0:1;seg.isEnabled=pending.isEmpty;y+=34
         if own != nil {
-            flip("local",editEnabled ? (enabled ? "提醒已开":"已设置 · 总开关已关"):"此处静音",editEnabled){[self] v in saveRule(n,v)}
+            let status=editEnabled ? (enabled ? ui("Alerts on","提醒已开"):ui("Saved · Global alerts off","已设置 · 总开关已关")):ui("Muted here","此处静音")
+            flip("local",status,editEnabled){[self] v in saveRule(n,v)}
             settings(n)
         }
     }
@@ -829,7 +892,7 @@ class App:NSObject,NSApplicationDelegate {
         }
         let missing=targets.filter{!seen.contains($0["id"] as! String)}
         if !missing.isEmpty {
-            all.append(Entry(id:"missing",title:"暂不在选择区",note:"",group:true))
+            all.append(Entry(id:"missing",title:ui("Unavailable in picker","暂不在选择区"),note:"",group:true))
             children["missing"]=missing
             for t in missing {all.append(Entry(id:t["id"] as! String,title:t["name"] as! String,note:"",level:1,mark:1))}
         }
@@ -857,12 +920,16 @@ class App:NSObject,NSApplicationDelegate {
                 func configure(_ e:inout Entry,_ key:String) {
                     let rule=scopes[key]?["groupRule"] as? Row
                     e.scope=key;e.source=rule==nil ? "全局":"项目"
-                    let label=key.hasPrefix("workspace:") ? "工作区":"项目"
-                    e.badge=label+"提醒 "+(rule?["enabled"] as? Bool==false ? "静音":fmt(rule?["limit"] as? Double ?? limit)+"%")+" ›"
+                    let label=key.hasPrefix("workspace:") ? ui("Workspace alert ","工作区提醒 "):ui("Project alert ","项目提醒 ")
+                    e.badge=label+(rule?["enabled"] as? Bool==false ? ui("muted","静音"):fmt(rule?["limit"] as? Double ?? limit)+"%")+" ›"
                 }
                 if order.count==1 {configure(&r,order[0])}
-                if order.count>1 {r.scope="choose:"+r.id;r.badge=(order.allSatisfy{$0.hasPrefix("workspace:")} ? "工作区提醒 ":"分组提醒 ")+String(order.count)+(chooser==r.scope && r.open ? " ⌄":" ›")}
-                if subscribed && members.isEmpty {r.title+=" · 跟随中"}
+                if order.count>1 {
+                    r.scope="choose:"+r.id
+                    let label=order.allSatisfy{$0.hasPrefix("workspace:")} ? ui("Workspace alerts ","工作区提醒 "):ui("Group alerts ","分组提醒 ")
+                    r.badge=label+String(order.count)+(chooser==r.scope && r.open ? " ⌄":" ›")
+                }
+                if subscribed && members.isEmpty {r.title+=ui(" · Following"," · 跟随中")}
                 output.append(r)
                 if order.count>1 && chooser==r.scope {
                     for key in order {
@@ -873,10 +940,10 @@ class App:NSObject,NSApplicationDelegate {
             } else if let t=selected[r.id] {
                 r.detail=t["detail"] as? String ?? ""
                 r.hot=yellow.contains(r.id)
-                r.note=(located==r.id ? "→ ":r.hot ? "• ":"")+(t["phase"] as? String=="记录不可用" ? "记录不可用":amount(t))
+                r.note=(located==r.id ? "→ ":r.hot ? "• ":"")+(t["phase"] as? String=="记录不可用" ? ui("Unavailable","记录不可用"):amount(t))
                 r.source=t["source"] as? String ?? "全局"
-                let state = !enabled ? "总关":t["effective"] as? Bool==true ? "":"静音"
-                r.badge=r.source+fmt(t["threshold"] as? Double ?? limit)+"%"+state
+                let state = !enabled ? ui(" off","总关"):t["effective"] as? Bool==true ? "":ui(" muted","静音")
+                r.badge=ui.scopeName(r.source)+ui(" ","")+fmt(t["threshold"] as? Double ?? limit)+"%"+state
                 output.append(r)
             }
         }
@@ -884,7 +951,8 @@ class App:NSObject,NSApplicationDelegate {
     }
     func watched(){
         let open=expanded.contains("desktop")
-        let title=(open ? "⌄  ":"›  ")+"已监测 \(targets.count) 条"+(yellow.isEmpty || !error.isEmpty ? "":"   ·   达到提醒比例")
+        let total=ui("Monitoring \(targets.count)","已监测 \(targets.count) 条")
+        let title=(open ? "⌄  ":"›  ")+total+(yellow.isEmpty || !error.isEmpty ? "":ui("   ·   Threshold reached","   ·   达到提醒比例"))
         btn("desktop",title,false,NSRect(x:19,y:y,width:342,height:29)){[self] in
             if expanded.remove("desktop")==nil {expanded.insert("desktop")}
             render()
@@ -932,7 +1000,7 @@ class App:NSObject,NSApplicationDelegate {
     }
     func picker(){
         let picking=expanded.contains("picker")
-        btn("add",picking ? "⌄  选择区":"›  选择区"){[self] in
+        btn("add",(picking ? "⌄  ":"›  ")+ui("Select chats","选择区")){[self] in
             if picking {endPicking();render()}else{scan()}
         }
         let head=nodes["add"] as! Button
@@ -947,20 +1015,23 @@ class App:NSObject,NSApplicationDelegate {
                 rows.append(Entry(id:prefix+"/"+key,title:r["name"] as! String,note:"",level:level,mark:-2,locked:true))
                 return
             }
-            let note=(manual.contains(key) ? "单独监测   ":included.contains(key) ? "随项目   ":!subs.isDisjoint(with:ids(r)) ? "已单独关闭   ":"")+(r["detail"] as? String ?? "")
+            let state=manual.contains(key) ? ui("Selected   ","单独监测   "):included.contains(key) ? ui("Via project   ","随项目   "):!subs.isDisjoint(with:ids(r)) ? ui("Excluded   ","已单独关闭   "):""
+            let note=state+(r["detail"] as? String ?? "")
             rows.append(Entry(id:prefix+"/"+key,title:r["name"] as! String,note:note,level:level,mark:included.contains(key) ? 1:0))
         }
         func group(_ key:String,_ title:String,_ entries:[Row],_ project:String?=nil,_ level:Int=0){
             let checked=project.map{subs.contains($0)} ?? false
             let n=entries.filter{included.contains($0["id"] as! String)}.count
-            let state=checked ? "含以后新增":n>0 ? "监测 \(n) 条":""
+            let state=checked ? ui("Includes future chats","含以后新增"):n>0 ? ui("\(n) monitored","监测 \(n) 条"):""
             let supported=entries.filter{$0["unavailable"] as? Bool != true}.count
-            var note="\(entries.count) 条"+(supported==entries.count ? "":" · 可监测 \(supported) 条")+(state.isEmpty ? "":" · "+state)
+            var note=ui(entries.count==1 ? "1 chat":"\(entries.count) chats","\(entries.count) 条")
+            if supported != entries.count {note+=ui(" · \(supported) available"," · 可监测 \(supported) 条")}
+            if !state.isEmpty {note+=" · "+state}
             if project != nil && projects.filter({$0["name"] as? String==title}).count>1 {note+="   ·   "+String(project!.suffix(6))}
             rows.append(Entry(id:key,title:title,note:note,group:true,open:opened.contains(key),level:level,mark:project==nil ? -1:checked ? 1:n>0 ? 2:0))
             do {
                 if entries.isEmpty && project != nil {
-                    rows.append(Entry(id:key+"/empty",title:"暂无可确认归属的本地对话",note:"仅跟随本机可监测的对话",level:1,mark:-1,locked:true))
+                    rows.append(Entry(id:key+"/empty",title:ui("No local chats linked yet","暂无可确认归属的本地对话"),note:ui("Only local chats with usage data qualify","仅跟随本机可监测的对话"),level:1,mark:-1,locked:true))
                 }
                 let ordinary=entries
                 if level==0 && key != "pins" {
@@ -974,9 +1045,9 @@ class App:NSObject,NSApplicationDelegate {
             }
         }
         let other=candidates.filter{ids($0).isEmpty && $0["pinned"] as? Bool != true}
-        if !other.isEmpty {group("other","最近",other)}
+        if !other.isEmpty {group("other",ui("Recent","最近"),other)}
         let pinned=candidates.filter{$0["pinned"] as? Bool==true}
-        if !pinned.isEmpty {group("pins","置顶",pinned)}
+        if !pinned.isEmpty {group("pins",ui("Pinned","置顶"),pinned)}
         for p in projects {
             let id=p["id"] as! String
             group("p:"+id,p["name"] as! String,candidates.filter{ids($0).contains(id)},id)
@@ -999,7 +1070,7 @@ class App:NSObject,NSApplicationDelegate {
         if picking || !singleID.isEmpty {stableRows=rows.map{$0.id}}
         guard picking else{return}
         rows=visibleRows(rows){opened.contains($0)}
-        if rows.isEmpty {label("empty","暂无本地对话或项目")}
+        if rows.isEmpty {label("empty",ui("No local chats or projects","暂无本地对话或项目"))}
         else {list("tree",rows,min(treeHeight,CGFloat(rows.count*44+4))){[self] id,box in
             guard let r=rows.first(where:{$0.id==id}),!r.locked else{return}
             if r.group {

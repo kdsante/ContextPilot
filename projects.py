@@ -33,7 +33,11 @@ def desktop_index(home,only=None):
 def chronological(r):
     return (-(r.get('stamp') or 0),r.get('id') or identity(r))
 
-def catalog(home,rows,unavailable=None):
+def catalog(home,rows,unavailable=None,language="en"):
+    zh=language=="zh-Hans"
+    projectFallback="未命名项目" if zh else "Untitled project"
+    chatFallback="未命名对话" if zh else "Untitled chat"
+    sectionFallback="其他分组" if zh else "Other"
     f=home/'.codex/state_5.sqlite'
     if not f.exists() or (home/'.codex').is_symlink():return [],rows
     wal,shm=[f.with_name(f.name+s) for s in ('-wal','-shm')]
@@ -42,7 +46,7 @@ def catalog(home,rows,unavailable=None):
         c.execute('BEGIN')
         tables={t for t, in c.execute("select name from sqlite_master where type='table'")}
         if 'projects' not in tables:return [],rows
-        projects={k:dict(id=k,name=n or '未命名项目') for k,n in c.execute('select id,name from projects order by position,id')}
+        projects={k:dict(id=k,name=n or projectFallback) for k,n in c.execute('select id,name from projects order by position,id')}
         links={}
         if 'metadata' in {r[1] for r in c.execute('pragma table_info(projects)')}:
             for k,backing in c.execute("""select id,case when json_valid(metadata) then json_extract(metadata,'$."codex.chatGptBacking"') end from projects"""):
@@ -81,7 +85,7 @@ def catalog(home,rows,unavailable=None):
         if host=='local' and assignment in projects:group=[assignment]
         if len(group)!=1:group=[]
         opaque=hashlib.sha256((host+':'+tid).encode()).hexdigest()
-        unavailable.append(dict(id='display:'+opaque,name=valid(title) or '未命名对话',
+        unavailable.append(dict(id='display:'+opaque,name=valid(title) or chatFallback,
                                 projects=group,stamp=stamp,unavailable=True))
     result=[]
     labels={}
@@ -116,7 +120,7 @@ def catalog(home,rows,unavailable=None):
                 kind='工作区'
                 groupLabel=os.path.basename(canonical)
         if scope:labels.setdefault((kind,groupLabel),set()).add(scope)
-        result.append(dict(row,scope=scope,groupLabel=groupLabel,kind=kind,desktopTitle=label,projects=ids,pinned=bool(pin),section=section or '',sectionName=sections.get(section) or '其他分组',position=pos,stamp=stamp or row.get('stamp',0)))
+        result.append(dict(row,scope=scope,groupLabel=groupLabel,kind=kind,desktopTitle=label,projects=ids,pinned=bool(pin),section=section or '',sectionName=sections.get(section) or sectionFallback,position=pos,stamp=stamp or row.get('stamp',0)))
     for r in result:
         if r['scope'] and len(labels[(r['kind'],r['groupLabel'])])>1:
             r['groupLabel']+=' · '+hashlib.sha256(r['scope'].encode()).hexdigest()[:5]

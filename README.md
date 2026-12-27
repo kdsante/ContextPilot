@@ -1,40 +1,77 @@
-# ContextPilot
+<p align="center"><img src="docs/images/icon.png" width="80" alt=""></p>
+<h1 align="center">ContextPilot</h1>
+<p align="center"><strong>Track context usage across Codex chats from your Mac menu bar.</strong><br>
+Get an alert when a turn finishes at or above your threshold.</p>
+<p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="#build-from-source">Build from source</a> · <a href="#first-steps">First steps</a> · <a href="#local-data">Local data</a> · <a href="LICENSE">MIT</a></p>
 
-在 macOS 菜单栏查看本地 Codex 对话的上下文用量。展开「选择区」可勾选单条对话，也可勾选整个项目，自动跟随以后新增的可监测对话。没有本地用量记录的目录条目只能查看。
+<p align="center">
+  <img src="docs/images/demo.gif" width="420" alt="Select Offline Maps, override the project threshold of 80% with 90%, then locate the highlighted chat after a turn ends at 92%.">
+  <br><sub>14 seconds. Native views with fictional projects and usage. Pointer and transitions added for clarity.</sub>
+</p>
 
-## 构建和运行
+## First steps
 
-在 macOS 上使用带有 macOS SDK、Swift 编译器和 codesign 的 Xcode 命令行工具。后端需要系统路径下的 /usr/bin/python3（Python 3.9 或更新版本，含 sqlite3）和 /usr/bin/sandbox-exec。后者是已弃用的系统工具，缺失或无法运行时后端不可用。无需额外 Python 包。
+ContextPilot is a standalone macOS menu bar app. It opens in English. Click **中文** at the top of the panel for Simplified Chinese, or **English** to switch back. The app remembers your choice on this Mac. Monitoring uses local records, creates no chat or bot and makes no model requests. The app never compacts, pauses or continues a conversation.
 
-在源码根目录执行以下命令，使用空的 build 目录或让脚本创建它。脚本生成本机临时签名的应用并检查签名。
+1. **Pick chats.** Open **Select chats**. Click a project name to expand it. Check a chat to start immediately, or check a project to follow current and future eligible chats. You can exclude individual chats.
+2. **Set a threshold.** The global default is 85%. Under **Monitoring**, click the group label to set a project or workspace rule. Click a chat name to expand its settings and choose **Set separately**. A chat rule takes priority over its group, then the global setting. Choose **Follow project**, **Follow workspace** or **Follow global** to inherit the parent rule again.
+3. **Watch for yellow.** A yellow row marks a chat at or above its threshold. When a new turn finishes successfully at that level, a separate alert appears even if the panel is hidden. Choose **View** to locate the chat, or **Dismiss** to close just that alert.
 
-```sh
-sh build.sh
-```
+The global switch mutes all alerts while usage keeps updating. Under **Monitoring**, only the checkbox removes a chat. Use **Hide** to put the panel away, the menu bar gauge to bring it back, and **Quit** to stop monitoring.
 
-只做验证时，执行下列命令即可。测试会给每个后端进程分配独立的临时 HOME，生成随机标识和虚构事件，使用与应用相同的沙箱策略。测试覆盖解析和提醒逻辑，不启动图形界面。
+<details>
+<summary>Still images of the picker, inline rules, dark mode and alerts</summary>
+
+| Picker | Chat rule |
+| --- | --- |
+| <img src="docs/images/select.png" width="350" alt="Follow a project or pick individual chats"> | <img src="docs/images/rule.png" width="350" alt="A 90% override for Offline Maps"> |
+
+| Light | Dark |
+| --- | --- |
+| <img src="docs/images/panel.png" width="350" alt="Four chats grouped by project"> | <img src="docs/images/dark.png" width="350" alt="Three levels of rules in dark mode"> |
+
+<p align="center"><img src="docs/images/alert.png" width="306" alt="A standalone alert at 92% with a 90% threshold"></p>
+
+| Above the threshold | After choosing View |
+| --- | --- |
+| <img src="docs/images/pending.png" width="350" alt="A dot marks the yellow row"> | <img src="docs/images/highlight.png" width="350" alt="An arrow identifies the chat"> |
+
+</details>
+
+## Build from source
+
+**Source only.** This repository provides the source and build scripts. It does not distribute a prebuilt app or installer.
+
+**Requirements.** Use macOS 14 or later. You need `/usr/bin/python3` (3.9+ with sqlite3) and `/usr/bin/sandbox-exec`. Some Macs require Xcode Command Line Tools. The sandbox tool is deprecated and may become unavailable. No third-party Python packages are required.
+
+On GitHub, choose **Code → Download ZIP**, extract it and open Terminal in the folder containing `build.sh`. Use a clean source folder and install Xcode Command Line Tools with the Swift compiler and macOS SDK. The tests use temporary homes and fictional records. Only the last command launches the app and reads the current account’s local records.
 
 ```sh
 /usr/bin/python3 -I -B test.py
-```
-
-需要读取当前账户的本地数据时再运行应用。同一账户下的不同副本共用设置和运行锁。
-
-```sh
+sh build.sh
 open build/ContextPilot.app
 ```
 
-## 如何理解提醒
+Copies under one account share preferences and a run lock. Quit an existing copy first. The app has an ad hoc signature, with no Developer ID signature or Apple notarization. If macOS blocks it, keep your security settings in place.
 
-- 小窗约每 3 秒刷新。用量取本轮最近有效的 token_count 事件，用 last_token_usage.total_tokens 除以 model_context_window。这个比例不代表账户余额或计费额度。
-- 默认阈值为 85%。点击全局提醒、分组旁的提醒按钮或已监测的对话行进行设置。单条设置优先于项目或工作区，再向上跟随全局。总开关可静音全部提醒。
-- 黄色行可能来自最近一次有效用量。只有监测期间读到新的有效 task_complete、当前轮有用量且达到阈值时才会排队弹窗。首次读取只建立基线，历史完成记录不会补报。中断、失败或压缩后缺少新样本时不会触发。连续多轮可能合并显示。
-- 日志延迟、格式变化、超过 1 MiB 的事件行、缺失或不可读的文件都可能造成用量未知、列表不全或漏报。
+**Optional local DMG.** To build for both Apple Silicon and Intel, use a second clean source folder. The scripts write the app and disk image to `build/` and print the image’s SHA-256. See the [installation notes](docs/Install.txt).
 
-## 数据与隐私
+```sh
+sh build.sh universal
+sh package.sh
+```
 
-程序从 ~/.codex 下的 session_index.jsonl、state_5.sqlite 和 sqlite/codex.db 读取标题、项目和分组等元数据，从 sessions 目录中所选记录的 JSONL 字节流提取事件类型、状态、时间和用量。扫描时跳过消息正文和工具参数的值，不把正文作为显示内容。标题本身可能含敏感信息，小窗和提醒会显示标题，分享屏幕时请留意。
+## Understanding usage
 
-后端用只读方式打开记录和数据库，沙箱禁止其联网和写入 ~/.codex。程序不发送对话、不调用模型，也不执行压缩。选择、相对记录路径、标识和提醒规则保存在 ~/Library/Application Support/ContextPilot/progress.json，运行锁保存在系统临时目录。请勿分享这些本地文件。
+- **What does the percentage measure?** Every three seconds or so, the app checks the latest valid sample. It divides `last_token_usage.total_tokens` by `model_context_window`. Billing limits are separate.
+- **Why is a chat disabled?** Some desktop catalog entries have a title but no matching local record. You can see these entries, but you cannot monitor them. The app does not estimate missing usage. Project membership comes from local project and directory metadata and may differ from the client sidebar.
+- **Why is usage unknown?** A new turn or compaction may still be waiting for a sample. Missing files or format changes can also cause gaps. The parser skips event lines larger than 1 MiB.
+- **Why is a row yellow without a popup?** A row can reflect the last valid sample. Startup establishes a silent baseline. Check the global switch and local mute settings. Only a new successful completion with a qualifying sample queues an alert. Interrupted or failed turns and compaction without a fresh sample stay silent. Alerts may be grouped.
 
-取消勾选可停止监测单条对话。「收起」只隐藏窗口，关闭提醒仍会刷新。点击「退出」或右键菜单栏图标选择「退出 ContextPilot」可完全停止。
+## Local data
+
+- To populate the picker, the app reads title, project and time metadata for candidate chats, including unselected entries, from `session_index.jsonl`, `state_5.sqlite` and `sqlite/codex.db` under `~/.codex/`.
+- The app scans session files only for selected chats and chats followed through projects. The parser extracts event type, status, time, token count and window size from the JSONL stream in `sessions/`. It skips message bodies and tool argument values. The helper runs under a sandbox that denies networking and writes to `~/.codex`.
+- Language, relative record paths, identifiers and alert rules live in `~/Library/Application Support/ContextPilot/progress.json`. The app may import earlier settings from a temporary directory on first use. Existing notes are preserved. Keep these files private. **Titles can include prompt excerpts** and appear in the panel and alerts when sharing your screen.
+
+ContextPilot runs independently of the Codex client. [MIT license](LICENSE).

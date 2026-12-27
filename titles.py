@@ -78,14 +78,15 @@ class Titles:
         self.last=found
         return found
 
-    def decorate(self,rows):
+    def decorate(self,rows,language="en"):
+        prefix="对话 · " if language=="zh-Hans" else "Chat · "
         ids={identity(r) for r in rows}
         names=self.resolve(ids)
         result=[]
         for row in rows:
             key=identity(row)
             stamp=row['name'].split('  ·  ')[0]
-            result.append(dict(row,id=key,name=names.get(key) or '对话 · '+stamp,detail=stamp))
+            result.append(dict(row,id=key,name=names.get(key) or prefix+stamp,detail=stamp))
         groups={}
         for r in result:groups.setdefault((r['name'],r['detail']),[]).append(r)
         for r in result:
